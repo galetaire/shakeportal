@@ -1,4 +1,4 @@
-package main
+package hns
 
 // Handshake name data, as proven by an Urkel proof: the key is the SHA3-256
 // of the top-level name, the value is the name's on-chain state, which holds

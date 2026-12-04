@@ -1,4 +1,4 @@
-package main
+package hns
 
 // DNSSEC checks shared by the resolver. Copied from Dit's dnssecchain.go
 // (galetaire/dit, docker/dane, 21 Nov 2026).

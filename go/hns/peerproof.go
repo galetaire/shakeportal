@@ -1,4 +1,4 @@
-package main
+package hns
 
 // Name proofs straight from Handshake peers, as hnsd gets them: ask a full
 // node for the Urkel proof of a top-level name under the tree root of our

@@ -1,4 +1,4 @@
-package main
+package hns
 
 // The app's built-in checkpoint (checkpoint.bin): the last ~16 days of
 // headers at build time, so the phone has the tree roots that proofs use

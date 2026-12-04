@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs inside golang:1.26-alpine (started by build-go.ps1), with the repo at
 # /src. LIVE=1 also runs the tests that need the network; UPDATE=1 first
-# upgrades every Go dependency; CHECKPOINT=1 rebuilds go/checkpoint.bin
+# upgrades every Go dependency; CHECKPOINT=1 rebuilds go/hns/checkpoint.bin
 # (the headers built into the app) from Handshake peers.
 set -e
 cd /src/go
@@ -20,10 +20,10 @@ go mod tidy
 
 # The checkpoint is committed; making one downloads and checks ~130,000
 # headers from hsd's checkpoint at block 225000 to the tip (a few minutes)
-if [ "$CHECKPOINT" = 1 ] || [ ! -s checkpoint.bin ]; then
-  [ -e checkpoint.bin ] || : > checkpoint.bin
-  go run . -make-checkpoint checkpoint.bin.new
-  mv checkpoint.bin.new checkpoint.bin
+if [ "$CHECKPOINT" = 1 ] || [ ! -s hns/checkpoint.bin ]; then
+  [ -e hns/checkpoint.bin ] || : > hns/checkpoint.bin
+  go run . -make-checkpoint hns/checkpoint.bin.new
+  mv hns/checkpoint.bin.new hns/checkpoint.bin
 fi
 go vet ./...
 gofmt -l . | sed "s/^/needs gofmt: /"

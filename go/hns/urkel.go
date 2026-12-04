@@ -1,4 +1,4 @@
-package main
+package hns
 
 // Urkel tree proofs, as used by Handshake for its name tree. Copied from
 // Dit (galetaire/dit, docker/dane/urkel.go, 21 Nov 2026).

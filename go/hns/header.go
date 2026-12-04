@@ -1,4 +1,4 @@
-package main
+package hns
 
 // Handshake block headers and their proof of work, ported from hsd v8.0.0
 // (lib/primitives/abstractblock.js, lib/protocol/consensus.js, MIT License,

@@ -1,4 +1,4 @@
-package main
+package hns
 
 // The DNSSEC part of a Stateless DANE proof (HIP-17), as a site carries it
 // in its certificate: an RFC 9102 style authentication chain, 4 bytes of

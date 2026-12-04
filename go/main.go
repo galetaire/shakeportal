@@ -44,6 +44,8 @@ import (
 	"time"
 
 	"github.com/buffrr/letsdane"
+
+	"github.com/galetaire/ShakePortal/go/hns"
 )
 
 // Names that are never Handshake names: special-use names (RFC 6761 and
@@ -197,14 +199,14 @@ func main() {
 	dataDir := flag.String("data", ".", "directory for the CA")
 	tldFile := flag.String("tlds", "icann-tlds.txt", "IANA's TLD list")
 	dnsList := flag.String("dns", "", "comma-separated DNS servers for this process's own lookups")
-	services := flag.String("services", strings.Join(defaultServices, ","), "comma-separated Stateless DANE proof services")
+	services := flag.String("services", strings.Join(hns.DefaultServices, ","), "comma-separated Stateless DANE proof services")
 	verbose := flag.Bool("v", false, "log every connection")
 	makeCP := flag.String("make-checkpoint", "", "build time: write a fresh checkpoint to this file and exit")
 	flag.Parse()
 	if *makeCP != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
-		if err := makeCheckpoint(ctx, *makeCP); err != nil {
+		if err := hns.MakeCheckpoint(ctx, *makeCP); err != nil {
 			log.Fatalf("checkpoint: %v", err)
 		}
 		return
@@ -232,7 +234,7 @@ func main() {
 	log.Printf("CA SHA-256 %s", fingerprint(ca.cert))
 
 	isICANN := func(name string) bool {
-		_, ok := direct[tldOf(name)]
+		_, ok := direct[hns.TopLevel(name)]
 		return ok
 	}
 	var serviceList []string
@@ -241,20 +243,18 @@ func main() {
 			serviceList = append(serviceList, s)
 		}
 	}
-	headers, err := newHeaderSync(filepath.Join(*dataDir, "headers.bin"), log.Printf)
+	reporter := newSiteReporter(os.Stderr)
+	resolver, err := hns.New(hns.Config{
+		DataDir:  *dataDir,
+		Services: serviceList,
+		IsICANN:  isICANN,
+		Logf:     log.Printf,
+		Report:   reporter.report,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	go headers.run(context.Background())
-
-	chain := newOnChain(serviceList, &http.Client{Timeout: 15 * time.Second})
-	chain.checkRoot = headers.checkRoot
-	chain.peerProof = newProofPeers(headers).prove
-	chain.logf = log.Printf
-	resolver := newHNSResolver(chain, isICANN)
-	resolver.logf = log.Printf
-	reporter := newSiteReporter(os.Stderr)
-	resolver.report = reporter.report
+	go resolver.Run(context.Background())
 	log.SetOutput(&logFilter{out: os.Stderr, reporter: reporter})
 
 	proxyConfig := &letsdane.Config{

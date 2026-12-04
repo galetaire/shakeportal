@@ -1,4 +1,4 @@
-package main
+package hns
 
 // A window of verified Handshake block headers, as an SPV client keeps
 // them. It starts from a trusted run of headers (the checkpoint built into

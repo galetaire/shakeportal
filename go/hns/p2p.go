@@ -1,4 +1,4 @@
-package main
+package hns
 
 // Just enough of Handshake's peer protocol (hsd lib/net, v8.0.0) to ask a
 // full node for block headers and name proofs: version/verack,

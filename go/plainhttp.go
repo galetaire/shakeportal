@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"strings"
+
+	"github.com/galetaire/ShakePortal/go/hns"
 )
 
 const sitePlainHTTP = "plain-http" // loaded over http://: not encrypted, no DANE
@@ -33,7 +35,7 @@ func reportPlainHTTP(next http.Handler, isICANN func(string) bool, report func(s
 		rec := &statusRecorder{ResponseWriter: w}
 		next.ServeHTTP(rec, req)
 		if reason, failed := rec.proxyError(); failed {
-			report(site, siteFailed, "could not load it over plain HTTP: "+reason)
+			report(site, hns.SiteFailed, "could not load it over plain HTTP: "+reason)
 		} else if rec.status != 0 {
 			report(site, sitePlainHTTP, plainHTTPDetail)
 		}

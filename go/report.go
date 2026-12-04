@@ -11,42 +11,14 @@ package main
 // log and reported the same way.
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/galetaire/ShakePortal/go/hns"
 )
-
-const (
-	siteVerifiedSANE      = "verified-sane"      // proofs from its own certificate
-	siteVerified          = "verified"           // DNSSEC from the on-chain DS
-	siteVerifiedUnchecked = "verified-unchecked" // same, root not checked yet
-	siteNotDANE           = "not-dane"           // no TLSA record: not re-signed
-	siteUnsigned          = "unsigned"           // TLSA without DNSSEC: not used
-	siteRefused           = "refused"            // DNSSEC or certificate check failed
-	siteFailed            = "failed"             // not found or unreachable
-	// sitePlainHTTP ("plain-http") is in plainhttp.go
-)
-
-// A DNSSEC check that failed (as opposed to a network problem)
-type bogusError struct{ err error }
-
-func (e *bogusError) Error() string { return e.err.Error() }
-func (e *bogusError) Unwrap() error { return e.err }
-
-func asBogus(err error) error {
-	if err == nil || isBogus(err) {
-		return err
-	}
-	return &bogusError{err}
-}
-
-func isBogus(err error) bool {
-	var b *bogusError
-	return errors.As(err, &b)
-}
 
 type siteReporter struct {
 	out  io.Writer
@@ -88,9 +60,9 @@ func (f *logFilter) Write(p []byte) (int, error) {
 		site := strings.ToLower(strings.TrimSuffix(m[1], "."))
 		switch {
 		case strings.Contains(m[2], "dane authentication failed"):
-			f.reporter.report(site, siteRefused, "its certificate does not match its proven TLSA record")
+			f.reporter.report(site, hns.SiteRefused, "its certificate does not match its proven TLSA record")
 		case strings.Contains(m[2], "dial remote host failed"):
-			f.reporter.report(site, siteFailed, "the site did not answer: "+m[2])
+			f.reporter.report(site, hns.SiteFailed, "the site did not answer: "+m[2])
 		}
 	}
 	return f.out.Write(p)

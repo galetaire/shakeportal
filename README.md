@@ -66,7 +66,7 @@ third party CA certificates" (Secret Settings) and DNS over HTTPS off.
 - The DANE proxy (Go, in Docker, as Go is not needed on the PC):
   `.\scripts\build-go.ps1` (add `-Live` to also test against real Handshake
   names and peers, `-Checkpoint` to refresh the built-in headers,
-  `go/checkpoint.bin`, from hsd's own checkpoint). It writes `app/src/main/jniLibs/*/libshakeportald.so` and
+  `go/hns/checkpoint.bin`, from hsd's own checkpoint). It writes `app/src/main/jniLibs/*/libshakeportald.so` and
   `app/src/main/assets/icann-tlds.txt` (IANA's list, fresh).
 - The app: Gradle 9.9.1 (wrapper included), Android Gradle plugin 9.5.1 with
   its built-in Kotlin, compileSdk 35, on Android Studio's own Java:

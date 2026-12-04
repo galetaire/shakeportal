@@ -1,4 +1,4 @@
-package main
+package hns
 
 // A top-level name's on-chain record, from the public Stateless DANE proof
 // services. A service only hands over an Urkel proof; the proof is checked

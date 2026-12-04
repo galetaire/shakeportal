@@ -127,8 +127,19 @@ refreshed checkpoint.
     files/dane/ca/ca.crt to Downloads as ShakePortal-CA.crt via MediaStore;
     apps cannot install CAs themselves since Android 11) and the log.
   - Manifest: INTERNET, ACCESS_NETWORK_STATE (needed for LinkProperties).
-- Go (`go/`, module github.com/galetaire/ShakePortal/go, package main,
-  letsdane v0.6.1, deps upgraded with `go get -u`):
+- Go (`go/`, module github.com/galetaire/ShakePortal/go, letsdane v0.6.1,
+  deps upgraded with `go get -u`). Since 4 Dec 2026 the engine is the
+  importable package **`go/hns`**: everything below except `main.go`,
+  `plainhttp.go` and the reporter in `report.go`, which stay in package main
+  as the proxy. Its API is in `hns/api.go`:
+  - `hns.New(Config)` gives a `*hns.Resolver` with `Run`, `Synced`,
+    letsdane's `LookupIP`/`LookupTLSA`, and `LookupTXT`. `LookupTXT` was
+    added for Ona's Android app, which imports this package to resolve
+    `_nostr` records.
+  - `MakeCheckpoint`, and the `Site*` statuses in `hns/status.go`.
+
+  The checkpoint is now `go/hns/checkpoint.bin`; tests and testdata moved
+  with their files. Per file:
   - `main.go`: flags, name-constrained CA in <data>/ca (from Dit), letsdane
     handler (Validity 1h, Constraints = ICANN list), loopback-only listener,
     `-dns` servers for its own lookups, exits when stdin closes.

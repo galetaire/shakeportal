@@ -4,7 +4,7 @@
 #   .\scripts\build-go.ps1            test + build
 #   .\scripts\build-go.ps1 -Live      also run the tests that need the network
 #   .\scripts\build-go.ps1 -Update    first upgrade every Go dependency
-#   .\scripts\build-go.ps1 -Checkpoint  rebuild go/checkpoint.bin (commit it)
+#   .\scripts\build-go.ps1 -Checkpoint  rebuild go/hns/checkpoint.bin (commit it)
 #
 # Outputs (git-ignored, rebuilt from source):
 #   app/src/main/jniLibs/<abi>/libshakeportald.so   the program, one per ABI

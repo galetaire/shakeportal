@@ -1,4 +1,4 @@
-package main
+package hns
 
 // ShakePortal's own Handshake resolver: no Handshake resolver, no hnsd, no
 // peers. For a name under the top-level name T:
@@ -168,7 +168,7 @@ func (r *hnsResolver) LookupTLSA(ctx context.Context, service, proto, name strin
 	if service == "443" {
 		tlsa, how, err := r.saneTLSA(ctx, site)
 		if err == nil && len(tlsa) > 0 {
-			r.report(site, siteVerifiedSANE, "TLSA proven from the proofs in its own certificate ("+how+")")
+			r.report(site, SiteVerifiedSANE, "TLSA proven from the proofs in its own certificate ("+how+")")
 			return tlsa, true, nil
 		}
 		if err != nil && !errors.Is(err, errNoCertProofs) && ctx.Err() == nil {
@@ -184,17 +184,17 @@ func (r *hnsResolver) LookupTLSA(ctx context.Context, service, proto, name strin
 	a, err := r.resolve(ctx, tlsaName, dns.TypeTLSA, 0)
 	if errors.Is(err, errNXDomain) {
 		if rec, _ := r.chain.lookup(ctx, tldOf(name)); rec != nil && !rec.Exists {
-			r.report(site, siteFailed, "no such name on the Handshake chain")
+			r.report(site, SiteFailed, "no such name on the Handshake chain")
 		} else {
-			r.report(site, siteNotDANE, "no TLSA record")
+			r.report(site, SiteNotDANE, "no TLSA record")
 		}
 		return nil, false, nil
 	}
 	if err != nil {
 		if isBogus(err) {
-			r.report(site, siteRefused, err.Error())
+			r.report(site, SiteRefused, err.Error())
 		} else {
-			r.report(site, siteFailed, err.Error())
+			r.report(site, SiteFailed, err.Error())
 		}
 		return nil, false, err
 	}
@@ -206,13 +206,13 @@ func (r *hnsResolver) LookupTLSA(ctx context.Context, service, proto, name strin
 	}
 	switch {
 	case len(out) == 0:
-		r.report(site, siteNotDANE, "no TLSA record")
+		r.report(site, SiteNotDANE, "no TLSA record")
 	case a.secure && strings.Contains(a.how, "NOT checked"):
-		r.report(site, siteVerifiedUnchecked, "TLSA proven from the on-chain DS ("+a.how+")")
+		r.report(site, SiteVerifiedUnchecked, "TLSA proven from the on-chain DS ("+a.how+")")
 	case a.secure:
-		r.report(site, siteVerified, "TLSA proven from the on-chain DS ("+a.how+")")
+		r.report(site, SiteVerified, "TLSA proven from the on-chain DS ("+a.how+")")
 	default:
-		r.report(site, siteUnsigned, "TLSA record found but not signed, so not used")
+		r.report(site, SiteUnsigned, "TLSA record found but not signed, so not used")
 	}
 	return out, a.secure, nil
 }

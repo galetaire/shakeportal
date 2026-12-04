@@ -1,4 +1,4 @@
-package main
+package hns
 
 // Keeps the phone's window of verified headers current: from the built-in
 // checkpoint (or the window saved by the last run), new headers are fetched
