@@ -35,6 +35,11 @@ var DefaultServices = defaultServices
 type Config struct {
 	// Where the verified headers are kept (headers.bin)
 	DataDir string
+	// Count the headers saved by the last run as synced, if their newest
+	// block is under 12 hours old (when hsd calls itself synced): names
+	// resolve at once instead of after the first sync. They were verified
+	// before they were saved.
+	TrustSaved bool
 	// Proof services ("https://host"); nil means DefaultServices
 	Services []string
 	// Required: whether a name is under an ICANN top-level domain (those are
@@ -69,6 +74,9 @@ func New(cfg Config) (*Resolver, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.TrustSaved && headers.trustSaved() {
+		logf("headers: using the saved headers until the next sync")
+	}
 	chain := newOnChain(services, &http.Client{Timeout: 15 * time.Second})
 	chain.checkRoot = headers.checkRoot
 	chain.peerProof = newProofPeers(headers).prove
@@ -85,7 +93,7 @@ func New(cfg Config) (*Resolver, error) {
 func (e *Resolver) Run(ctx context.Context) { e.headers.run(ctx) }
 
 // Synced: the verified tip's height, once headers have been synced from
-// peers since New.
+// peers since New (or loaded recent enough, with Config.TrustSaved).
 func (e *Resolver) Synced() (height int, ok bool) {
 	e.headers.mu.Lock()
 	defer e.headers.mu.Unlock()

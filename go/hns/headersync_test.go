@@ -161,6 +161,30 @@ func TestSavedWindowIsReused(t *testing.T) {
 	}
 }
 
+func TestTrustSaved(t *testing.T) {
+	s, err := newHeaderSync(filepath.Join(t.TempDir(), "headers.bin"), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tip := time.Unix(int64(s.chain.tip().header.Time), 0)
+	s.now = func() time.Time { return tip.Add(time.Hour) }
+	if s.trustSaved() {
+		t.Error("the built-in checkpoint was trusted as a sync")
+	}
+	s.fromSaved = true
+	s.now = func() time.Time { return tip.Add(13 * time.Hour) }
+	if s.trustSaved() {
+		t.Error("headers 13 hours old were trusted")
+	}
+	s.now = func() time.Time { return tip.Add(time.Hour) }
+	if !s.trustSaved() || s.syncedAt.IsZero() {
+		t.Error("recent saved headers weren't trusted")
+	}
+	if _, err := s.lookupRoot(s.chain.tip().header.TreeRoot[:]); err != nil {
+		t.Errorf("a root of the trusted headers: %v", err)
+	}
+}
+
 // Syncs from real peers on top of the checkpoint, then resolves a real name
 // with every root checked. SHAKEPORTAL_LIVE=1.
 func TestHeaderSyncLive(t *testing.T) {

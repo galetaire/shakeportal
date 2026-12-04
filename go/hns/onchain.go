@@ -163,13 +163,19 @@ func (o *onChain) remember(tld string, rec *tldRecord) *tldRecord {
 	return rec
 }
 
+// peerProofTimeout: how long peers get, leaving the proof services the rest
+// of the lookup's time
+const peerProofTimeout = 10 * time.Second
+
 // fromPeer: the record proven by a Handshake peer for a root of the verified
 // chain, or nil (then the proof services are asked)
 func (o *onChain) fromPeer(ctx context.Context, tld string) *tldRecord {
 	if o.peerProof == nil || o.checkRoot == nil {
 		return nil
 	}
-	a, err := o.peerProof(ctx, tld)
+	pctx, cancel := context.WithTimeout(ctx, peerProofTimeout)
+	a, err := o.peerProof(pctx, tld)
+	cancel()
 	if err != nil {
 		if !errors.Is(err, errHeadersNotSynced) {
 			o.logf("%s: no proof from peers (%v), asking the proof services", tld, err)

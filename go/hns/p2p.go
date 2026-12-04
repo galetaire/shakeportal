@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -239,15 +240,23 @@ func (p *peer) getProof(root [32]byte, key []byte) (*urkelProof, error) {
 	}
 }
 
-// seedPeers: peer addresses from the DNS seeds, through the phone's DNS
+// seedPeers: peer addresses from the DNS seeds, through the phone's DNS.
+// The seeds are asked at once, so one that doesn't answer doesn't use up
+// the time the others need.
 func seedPeers(ctx context.Context) []string {
+	answers := make([][]net.IP, len(dnsSeeds))
+	var wg sync.WaitGroup
+	for i, seed := range dnsSeeds {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i], _ = net.DefaultResolver.LookupIP(ctx, "ip", seed)
+		}()
+	}
+	wg.Wait()
 	var out []string
 	seen := map[string]bool{}
-	for _, seed := range dnsSeeds {
-		ips, err := net.DefaultResolver.LookupIP(ctx, "ip", seed)
-		if err != nil {
-			continue
-		}
+	for _, ips := range answers {
 		for _, ip := range ips {
 			addr := net.JoinHostPort(ip.String(), fmt.Sprint(mainnetPort))
 			if !seen[addr] {

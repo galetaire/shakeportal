@@ -43,6 +43,7 @@ type headerSync struct {
 	mu          sync.Mutex
 	chain       *headerChain
 	syncedAt    time.Time
+	fromSaved   bool // the chain was loaded from the last run's file
 	lastAttempt time.Time
 	syncing     sync.Mutex
 }
@@ -59,7 +60,7 @@ func newHeaderSync(file string, logf func(string, ...any)) (*headerSync, error) 
 	}
 	s.chain = chain
 	if saved := s.loadSaved(chain); saved != nil {
-		s.chain = saved
+		s.chain, s.fromSaved = saved, true
 	}
 	tip := s.chain.tip()
 	logf("headers: starting from block %d (%s old)", tip.height, s.age(tip).Round(time.Minute))
@@ -86,6 +87,18 @@ func (s *headerSync) loadSaved(builtin *headerChain) *headerChain {
 		return nil
 	}
 	return saved
+}
+
+// trustSaved counts a chain loaded from the last run as synced when its tip
+// is recent enough for hsd to call itself synced.
+func (s *headerSync) trustSaved() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.fromSaved || s.age(s.chain.tip()) >= maxTipAge {
+		return false
+	}
+	s.syncedAt = s.now()
+	return true
 }
 
 func (s *headerSync) age(e *chainEntry) time.Duration {
