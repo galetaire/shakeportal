@@ -126,7 +126,9 @@ type TXT struct {
 	How string
 }
 
-// LookupTXT looks a TXT record up, proven from the chain when Secure.
+// LookupTXT looks a TXT record up, proven from the chain when Secure. TXT at
+// a top-level name comes from its on-chain record when it has any, as
+// hnsd's root answers it.
 func (e *Resolver) LookupTXT(ctx context.Context, name string) (TXT, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()

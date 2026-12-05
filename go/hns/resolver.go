@@ -295,6 +295,26 @@ func (r *hnsResolver) resolve(ctx context.Context, qname string, qtype uint16, d
 		return nil, fmt.Errorf("%s is not on the Handshake chain: %w", tld, errNXDomain)
 	}
 	zone := dns.Fqdn(tld)
+	// TXT at the top-level name itself, from its on-chain record, as hnsd's
+	// root answers it even when the name has nameservers. Proven when the
+	// record's tree root is one of the checked block headers'.
+	if qtype == dns.TypeTXT && qname == zone {
+		if txt := rec.Resource.txtRecords(zone); len(txt) > 0 {
+			a := &answer{records: txt, secure: rec.Checked, how: rec.How + ", TXT on the chain"}
+			r.store(key, a, onChainTTL*time.Second)
+			return a, nil
+		}
+	}
+	// No nameservers: the name has no zone, so nothing else exists under it
+	if !rec.Resource.hasNameservers() {
+		if qname == zone {
+			a := &answer{how: rec.How}
+			r.store(key, a, time.Minute)
+			return a, nil
+		}
+		r.store(key, &answer{how: "nxdomain"}, time.Minute)
+		return nil, errNXDomain
+	}
 	servers, err := r.chainServers(ctx, rec.Resource, depth)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", tld, err)

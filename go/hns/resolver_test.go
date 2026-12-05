@@ -302,6 +302,65 @@ func TestParseResource(t *testing.T) {
 	if len(got.DS) != 1 || got.DS[0].KeyTag != 12345 || got.DS[0].Algorithm != 13 || hex.EncodeToString(got.DS[0].Digest) != "aabbcc" {
 		t.Errorf("DS %+v", got.DS)
 	}
+	if len(got.TXT) != 1 || len(got.TXT[0]) != 1 || got.TXT[0][0] != "hi" {
+		t.Errorf("TXT %q", got.TXT)
+	}
+}
+
+// txtAt asks for name's TXT the way Resolver.LookupTXT does
+func txtAt(t *testing.T, r *hnsResolver, name string) (values []string, secure bool, err error) {
+	t.Helper()
+	a, err := r.resolveAny(context.Background(), dns.Fqdn(name), dns.TypeTXT, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, rec := range a.records {
+		values = append(values, strings.Join(rec.(*dns.TXT).Txt, ""))
+	}
+	return values, a.secure, nil
+}
+
+// TXT at a top-level name comes from the chain, as hnsd's root answers it;
+// names under it still come from its nameservers
+func TestResolverTXTOnChain(t *testing.T) {
+	w := newTestWorld(t)
+	w.tld.add(t, rr(t, `testtld. 3600 IN TXT "from the zone"`))
+	w.tld.add(t, rr(t, `_nostr.testtld. 3600 IN TXT "v=nostr1;pk=zone"`))
+	rec := w.resolver.chain.cache["testtld"]
+	rec.Resource.TXT = [][]string{{"v=nostr1;pk=", "chain"}, {"other"}}
+
+	// Unchecked root (proof services only): answered, but not proven
+	values, secure, err := txtAt(t, w.resolver, "testtld")
+	if err != nil || secure || len(values) != 2 || values[0] != "v=nostr1;pk=chain" || values[1] != "other" {
+		t.Errorf("unchecked: %q secure %v err %v", values, secure, err)
+	}
+	w.resolver.answers = map[rrsetKey]*answer{}
+	rec.Checked = true
+	if values, secure, err := txtAt(t, w.resolver, "testtld"); err != nil || !secure || len(values) != 2 {
+		t.Errorf("checked: %q secure %v err %v", values, secure, err)
+	}
+	// Below the name: the zone's own records
+	if values, secure, err := txtAt(t, w.resolver, "_nostr.testtld"); err != nil || !secure || len(values) != 1 || values[0] != "v=nostr1;pk=zone" {
+		t.Errorf("_nostr.testtld: %q secure %v err %v", values, secure, err)
+	}
+	// Without TXT on the chain, the zone answers for the name too
+	w.setChainDS(t, w.tld.key.ToDS(dns.SHA256).Digest)
+	if values, secure, err := txtAt(t, w.resolver, "testtld"); err != nil || !secure || len(values) != 1 || values[0] != "from the zone" {
+		t.Errorf("zone's TXT: %q secure %v err %v", values, secure, err)
+	}
+
+	// A name with only TXT on the chain, no nameservers: nothing exists under it
+	w.resolver.chain.cache["bare"] = &tldRecord{TLD: "bare", Exists: true, Checked: true, Resource: &hnsResource{TXT: [][]string{{"nostr:npub1x"}}}, How: "test", fetched: time.Now()}
+	if values, secure, err := txtAt(t, w.resolver, "bare"); err != nil || !secure || len(values) != 1 || values[0] != "nostr:npub1x" {
+		t.Errorf("bare: %q secure %v err %v", values, secure, err)
+	}
+	if _, _, err := txtAt(t, w.resolver, "_nostr.bare"); !errors.Is(err, errNXDomain) {
+		t.Errorf("_nostr.bare: %v, want no such name", err)
+	}
+	w.resolver.chain.cache["empty"] = &tldRecord{TLD: "empty", Exists: true, Checked: true, Resource: &hnsResource{}, How: "test", fetched: time.Now()}
+	if values, _, err := txtAt(t, w.resolver, "empty"); err != nil || len(values) != 0 {
+		t.Errorf("empty: %q %v", values, err)
+	}
 }
 
 func TestSynthIP(t *testing.T) {

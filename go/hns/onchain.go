@@ -41,7 +41,10 @@ type tldRecord struct {
 	Resource *hnsResource
 	Root     []byte
 	How      string // how the root was accepted, for the log
-	fetched  time.Time
+	// Its root is one of the synced and checked block headers' (not only
+	// agreed by the proof services)
+	Checked bool
+	fetched time.Time
 }
 
 type onChain struct {
@@ -192,6 +195,7 @@ func (o *onChain) fromPeer(ctx context.Context, tld string) *tldRecord {
 		o.logf("%s: %v", tld, err)
 		return nil
 	}
+	rec.Checked = true
 	return rec
 }
 
@@ -219,7 +223,11 @@ func (o *onChain) accept(ctx context.Context, tld string, answers []*provenRecor
 			problems = append(problems, fmt.Sprintf("%s: %v", hostOf(a.service), err))
 			continue
 		}
-		return recordFrom(tld, a, how+", proof from "+hostOf(a.service))
+		rec, err := recordFrom(tld, a, how+", proof from "+hostOf(a.service))
+		if rec != nil {
+			rec.Checked = true
+		}
+		return rec, err
 	}
 	return nil, fmt.Errorf("no proof for %s with a root of the verified chain (%s)", tld, strings.Join(problems, "; "))
 }

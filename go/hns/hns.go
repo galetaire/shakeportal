@@ -66,9 +66,28 @@ type hnsGlue struct {
 // What the resolver needs from a name's on-chain resource
 type hnsResource struct {
 	DS    []hnsDS
-	NS    []string  // nameserver names (fully qualified)
-	Glue  []hnsGlue // nameservers with their addresses
-	Synth []net.IP  // SYNTH4/SYNTH6: nameserver addresses without a name
+	NS    []string   // nameserver names (fully qualified)
+	Glue  []hnsGlue  // nameservers with their addresses
+	Synth []net.IP   // SYNTH4/SYNTH6: nameserver addresses without a name
+	TXT   [][]string // TXT records on the chain itself, each one's strings
+}
+
+// hasNameservers: whether the name delegates to nameservers at all
+func (r *hnsResource) hasNameservers() bool {
+	return len(r.NS)+len(r.Glue)+len(r.Synth) > 0
+}
+
+// onChainTTL: how long a TXT record from the chain is kept in the answer
+// cache (the on-chain record itself is kept for recordTTL)
+const onChainTTL = 300
+
+// txtRecords: the on-chain TXT records as DNS records of zone
+func (r *hnsResource) txtRecords(zone string) []dns.RR {
+	var out []dns.RR
+	for _, strs := range r.TXT {
+		out = append(out, &dns.TXT{Hdr: dns.RR_Header{Name: zone, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: onChainTTL}, Txt: strs})
+	}
+	return out
 }
 
 // readName reads a DNS name at the reader's position. Names in a resource
@@ -152,15 +171,19 @@ func parseResource(resource []byte) (*hnsResource, error) {
 			if err != nil {
 				return nil, err
 			}
+			strs := []string{}
 			for i := 0; i < int(c[0]); i++ {
 				l, err := r.take(1)
 				if err != nil {
 					return nil, err
 				}
-				if _, err := r.take(int(l[0])); err != nil {
+				s, err := r.take(int(l[0]))
+				if err != nil {
 					return nil, err
 				}
+				strs = append(strs, string(s))
 			}
+			out.TXT = append(out.TXT, strs)
 		default:
 			return out, nil
 		}
