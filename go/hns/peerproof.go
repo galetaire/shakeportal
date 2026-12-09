@@ -6,7 +6,10 @@ package hns
 // verified chain by construction, so the peer is not trusted. This takes the
 // proof services out of the normal path; they stay as a fallback.
 //
-// One peer connection is kept for proofs and replaced when it fails.
+// One peer connection is kept for proofs and replaced when it fails, or
+// when it has been idle a while: a phone's or a router's connection left
+// idle is often dropped without a word, and waiting on it used up the
+// lookup's time.
 
 import (
 	"context"
@@ -19,12 +22,21 @@ import (
 
 type proofPeers struct {
 	sync *headerSync
+	now  func() time.Time
 
-	mu   sync.Mutex // one request at a time on the connection
-	peer *peer
+	mu       sync.Mutex // one request at a time on the connection
+	peer     *peer
+	lastUsed time.Time
 }
 
-func newProofPeers(s *headerSync) *proofPeers { return &proofPeers{sync: s} }
+const (
+	// A kept connection idle longer than this is replaced, not trusted
+	peerIdleMax = time.Minute
+	// How long a kept connection gets to answer before a new one is tried
+	keptPeerWait = 3 * time.Second
+)
+
+func newProofPeers(s *headerSync) *proofPeers { return &proofPeers{sync: s, now: time.Now} }
 
 // prove returns a record proven by a peer for the current tip's root
 func (pp *proofPeers) prove(ctx context.Context, tld string) (*provenRecord, error) {
@@ -35,14 +47,24 @@ func (pp *proofPeers) prove(ctx context.Context, tld string) (*provenRecord, err
 	key := nameKey(tld)
 	pp.mu.Lock()
 	defer pp.mu.Unlock()
+	if pp.peer != nil && pp.now().Sub(pp.lastUsed) > peerIdleMax {
+		pp.peer.close()
+		pp.peer = nil
+	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
+		actx, cancel := ctx, context.CancelFunc(func() {})
 		if pp.peer == nil {
 			if pp.peer, err = pp.connect(ctx); err != nil {
 				return nil, err
 			}
+		} else {
+			// A kept connection may have died quietly: it gets a few
+			// seconds, leaving time to connect afresh
+			actx, cancel = context.WithTimeout(ctx, keptPeerWait)
 		}
-		proof, err := pp.peer.getProof(root, key)
+		proof, err := pp.peer.getProof(actx, root, key)
+		cancel()
 		if err != nil {
 			lastErr = fmt.Errorf("%s: %w", pp.peer.addr, err)
 			pp.peer.close()
@@ -57,6 +79,7 @@ func (pp *proofPeers) prove(ctx context.Context, tld string) (*provenRecord, err
 			pp.peer = nil
 			continue
 		}
+		pp.lastUsed = pp.now()
 		return &provenRecord{service: "peer " + pp.peer.addr, root: append([]byte{}, root[:]...), value: value}, nil
 	}
 	return nil, lastErr

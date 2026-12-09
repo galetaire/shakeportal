@@ -305,6 +305,19 @@ func (s *headerSync) checkRoot(ctx context.Context, root []byte) (string, error)
 	return desc, err
 }
 
+// rootAge: how old the block with this tree root is, if the chain has it
+func (s *headerSync) rootAge(root []byte) (time.Duration, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var key [32]byte
+	copy(key[:], root)
+	e, ok := s.chain.roots[key]
+	if !ok {
+		return 0, false
+	}
+	return s.age(e), true
+}
+
 func (s *headerSync) lookupRoot(root []byte) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -7,6 +7,14 @@
 - A Handshake site whose nameserver missed one question (a packet lost on
   Wi-Fi or mobile data) failed to load: the question is now asked again,
   then over TCP.
+- A name could resolve with its on-chain record from days before, served by
+  a proof service that had fallen behind, and fail against nameservers it
+  no longer uses. Proof services' copies over two days old are refused, the
+  newest one wins, and the peers are asked again.
+- The connection kept to a Handshake peer, once dropped quietly by the
+  phone or the router, made the next name wait on it and fail. A quiet
+  connection is now replaced within the lookup's time, and an idle one
+  before it's used.
 
 ## [0.3.2] - 2026-11-28
 

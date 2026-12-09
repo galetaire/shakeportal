@@ -32,6 +32,14 @@ var defaultServices = []string{"https://sdaneproofs.htools.work", "https://sdane
 const (
 	recordTTL   = time.Hour
 	negativeTTL = 10 * time.Minute
+	// The oldest tree root a proof service's answer may have for a lookup.
+	// The tree is committed every 36 blocks (about 6 hours), so a service
+	// that keeps up is never far behind; an older copy can hold a record
+	// that has changed since (sdaneproofs.htools.work served galetaire's
+	// from 8 days before, with a nameserver that was gone). Two days is
+	// also the transfer lockup: a name's new owner shows within it.
+	// Certificates carrying their own proofs keep maxProofRootAge.
+	maxServiceRootAge = 2 * 24 * time.Hour
 )
 
 // tldRecord is what the chain says about a top-level name
@@ -55,6 +63,9 @@ type onChain struct {
 	// checkRoot says whether a root is one of the verified chain (nil: none
 	// available, as in tests)
 	checkRoot func(ctx context.Context, root []byte) (string, error)
+	// rootAge: how old the block with this tree root is, if the verified
+	// chain has it (nil: not known, as in some tests)
+	rootAge func(root []byte) (time.Duration, bool)
 	// peerProof gets the record from a Handshake peer (peerproof.go),
 	// tried before the proof services (nil: services only)
 	peerProof func(ctx context.Context, tld string) (*provenRecord, error)
@@ -153,6 +164,11 @@ func (o *onChain) lookup(ctx context.Context, tld string) (*tldRecord, error) {
 
 	rec, err := o.accept(ctx, tld, answers, errs)
 	if err != nil {
+		// No current copy from the services either: the peers again, with
+		// what's left of the lookup's time
+		if rec := o.fromPeer(ctx, tld); rec != nil {
+			return o.remember(tld, rec), nil
+		}
 		return nil, err
 	}
 	return o.remember(tld, rec), nil
@@ -199,13 +215,17 @@ func (o *onChain) fromPeer(ctx context.Context, tld string) *tldRecord {
 	return rec
 }
 
-// accept picks the answer whose root the verified chain knows. Without
-// synced headers it falls back to agree.
+// accept picks the answer with the newest root the verified chain knows,
+// no older than maxServiceRootAge. Without synced headers it falls back to
+// agree.
 func (o *onChain) accept(ctx context.Context, tld string, answers []*provenRecord, errs []error) (*tldRecord, error) {
 	if o.checkRoot == nil {
 		return agree(tld, o.services, answers, errs)
 	}
 	var problems []string
+	var best *provenRecord
+	var bestHow string
+	var bestAge time.Duration
 	for i, a := range answers {
 		if a == nil {
 			problems = append(problems, fmt.Sprintf("%s: %v", hostOf(o.services[i]), errs[i]))
@@ -223,13 +243,26 @@ func (o *onChain) accept(ctx context.Context, tld string, answers []*provenRecor
 			problems = append(problems, fmt.Sprintf("%s: %v", hostOf(a.service), err))
 			continue
 		}
-		rec, err := recordFrom(tld, a, how+", proof from "+hostOf(a.service))
-		if rec != nil {
-			rec.Checked = true
+		var age time.Duration
+		if o.rootAge != nil {
+			age, _ = o.rootAge(a.root)
+			if age > maxServiceRootAge {
+				problems = append(problems, fmt.Sprintf("%s: its copy is %s old", hostOf(a.service), age.Round(time.Hour)))
+				continue
+			}
 		}
-		return rec, err
+		if best == nil || age < bestAge {
+			best, bestHow, bestAge = a, how, age
+		}
 	}
-	return nil, fmt.Errorf("no proof for %s with a root of the verified chain (%s)", tld, strings.Join(problems, "; "))
+	if best == nil {
+		return nil, fmt.Errorf("no current proof for %s with a root of the verified chain (%s)", tld, strings.Join(problems, "; "))
+	}
+	rec, err := recordFrom(tld, best, bestHow+", proof from "+hostOf(best.service))
+	if rec != nil {
+		rec.Checked = true
+	}
+	return rec, err
 }
 
 // agree turns the services' answers into one record: every service that

@@ -45,6 +45,13 @@ type Config struct {
 	// Required: whether a name is under an ICANN top-level domain (those are
 	// looked up by the system, never proven here)
 	IsICANN func(name string) bool
+	// Optional: the network's DNS resolvers ("ip" or "ip:port"), asked when a
+	// signed Handshake zone's own nameservers don't answer at all, as on a
+	// network that lets devices reach only its resolver. They only carry the
+	// answers: these are still proven with DNSSEC from the on-chain DS, so
+	// only a resolver that resolves Handshake names (such as Dit, or hnsd)
+	// helps. Called for each lookup, so it can follow network changes.
+	Resolvers func() []string
 	// Optional: the engine's log, and each decision about a site (Site* statuses)
 	Logf   func(format string, a ...any)
 	Report func(site, status, detail string)
@@ -79,10 +86,12 @@ func New(cfg Config) (*Resolver, error) {
 	}
 	chain := newOnChain(services, &http.Client{Timeout: 15 * time.Second})
 	chain.checkRoot = headers.checkRoot
+	chain.rootAge = headers.rootAge
 	chain.peerProof = newProofPeers(headers).prove
 	chain.logf = logf
 	r := newHNSResolver(chain, cfg.IsICANN)
 	r.logf = logf
+	r.resolvers = cfg.Resolvers
 	if cfg.Report != nil {
 		r.report = cfg.Report
 	}

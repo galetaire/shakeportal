@@ -217,12 +217,17 @@ func (p *peer) getHeaders(locator [][32]byte) ([]*header, error) {
 
 // getProof asks for the Urkel proof of a name key under a tree root (as
 // hnsd does). The proof is checked by the caller against that root.
-func (p *peer) getProof(root [32]byte, key []byte) (*urkelProof, error) {
+// getProof asks for a name's proof, waiting up to 8 seconds, or until ctx's
+// deadline if that comes first
+func (p *peer) getProof(ctx context.Context, root [32]byte, key []byte) (*urkelProof, error) {
 	payload := append(append([]byte{}, root[:]...), key...)
 	if err := p.send(msgGetProof, payload); err != nil {
 		return nil, err
 	}
 	deadline := time.Now().Add(8 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
 	for {
 		cmd, payload, err := p.receive(deadline)
 		if err != nil {

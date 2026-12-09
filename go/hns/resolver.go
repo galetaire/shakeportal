@@ -41,6 +41,9 @@ const (
 	lookupTimeout  = 20 * time.Second
 	maxCacheTTL    = time.Hour
 	minCacheTTL    = 30 * time.Second
+	// How long nameservers that didn't answer are passed over for the
+	// network's resolver
+	downFor = 10 * time.Minute
 )
 
 type answer struct {
@@ -66,7 +69,15 @@ type hnsResolver struct {
 
 	report func(site, status, detail string)
 
+	// The network's resolvers ("ip:port"), asked when a signed zone's own
+	// nameservers don't answer: a network that lets devices reach only its
+	// own resolver (one that resolves Handshake names, as Dit does) drops
+	// the queries to them. The resolver only carries the answers: they're
+	// checked with DNSSEC from the on-chain DS as always.
+	resolvers func() []string
+
 	mu      sync.Mutex
+	down    map[string]time.Time // nameserver sets that didn't answer, until when
 	keys    map[string]keyEntry
 	answers map[rrsetKey]*answer
 	sane    map[string]*saneEntry
@@ -84,6 +95,7 @@ func newHNSResolver(chain *onChain, isICANN func(string) bool) *hnsResolver {
 		logf:     func(string, ...any) {},
 		report:   func(string, string, string) {},
 		keys:     map[string]keyEntry{},
+		down:     map[string]time.Time{},
 		answers:  map[rrsetKey]*answer{},
 		sane:     map[string]*saneEntry{},
 	}
@@ -357,7 +369,7 @@ func (r *hnsResolver) resolve(ctx context.Context, qname string, qtype uint16, d
 				return nil, fmt.Errorf("DNSSEC of %s fails: %w", strings.TrimSuffix(zone, "."), err)
 			}
 		}
-		msg, err := r.ask(ctx, servers, qname, qtype)
+		msg, err := r.ask(ctx, servers, qname, qtype, secure)
 		if err != nil {
 			return nil, err
 		}
@@ -446,7 +458,7 @@ func (r *hnsResolver) signerKeys(ctx context.Context, zone string, keys []*dns.D
 	if signer == zone {
 		return zone, keys, true, nil
 	}
-	msg, err := r.ask(ctx, servers, signer, dns.TypeDS)
+	msg, err := r.ask(ctx, servers, signer, dns.TypeDS, true)
 	if err != nil {
 		return "", nil, false, err
 	}
@@ -479,7 +491,7 @@ func (r *hnsResolver) zoneKeys(ctx context.Context, zone string, servers []strin
 	}
 	r.mu.Unlock()
 
-	msg, err := r.ask(ctx, servers, zone, dns.TypeDNSKEY)
+	msg, err := r.ask(ctx, servers, zone, dns.TypeDNSKEY, true)
 	if err != nil {
 		return nil, err
 	}
@@ -518,13 +530,27 @@ func (r *hnsResolver) zoneKeys(ctx context.Context, zone string, servers []strin
 	return all, nil
 }
 
-// ask sends a non-recursive DNSSEC query to the zone's servers, in turn
-func (r *hnsResolver) ask(ctx context.Context, servers []string, qname string, qtype uint16) (*dns.Msg, error) {
+// ask sends a non-recursive DNSSEC query to the zone's servers, in turn.
+// signed: the answer will be checked against keys anchored on the chain, so
+// when none of the servers answers at all, the network's resolvers may
+// carry it instead (and the servers are passed over for downFor).
+func (r *hnsResolver) ask(ctx context.Context, servers []string, qname string, qtype uint16, signed bool) (*dns.Msg, error) {
+	set := strings.Join(servers, ",")
+	var resolvers []string
+	if signed && r.resolvers != nil {
+		resolvers = resolverAddrs(r.resolvers())
+	}
+	if len(resolvers) > 0 && r.isDown(set) {
+		why := fmt.Errorf("no nameserver answered for %s (%s, not answering for the last few minutes)", strings.TrimSuffix(qname, "."), set)
+		return r.askResolvers(ctx, resolvers, qname, qtype, why)
+	}
+
 	m := new(dns.Msg)
 	m.SetQuestion(qname, qtype)
 	m.RecursionDesired = false
 	m.SetEdns0(1232, true)
 	var lastErr error
+	reached := false // a server answered, even if with an error
 	for _, server := range servers {
 		if ctx.Err() != nil {
 			break
@@ -532,6 +558,63 @@ func (r *hnsResolver) ask(ctx context.Context, servers []string, qname string, q
 		res, err := r.exchange(ctx, m, server)
 		if err != nil {
 			lastErr = err
+			continue
+		}
+		reached = true
+		if res.Rcode != dns.RcodeSuccess && res.Rcode != dns.RcodeNameError {
+			lastErr = fmt.Errorf("%s answered %s", server, dns.RcodeToString[res.Rcode])
+			continue
+		}
+		return res, nil
+	}
+	if lastErr == nil {
+		lastErr = ctx.Err()
+	}
+	err := fmt.Errorf("no nameserver answered for %s: %v", strings.TrimSuffix(qname, "."), lastErr)
+	if reached || len(resolvers) == 0 || ctx.Err() != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.down[set] = r.now().Add(downFor)
+	r.mu.Unlock()
+	r.logf("resolver: %s doesn't answer; asking the network's resolver (%s) for %d minutes", set, strings.Join(resolvers, ", "), int(downFor.Minutes()))
+	return r.askResolvers(ctx, resolvers, qname, qtype, err)
+}
+
+func (r *hnsResolver) isDown(set string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	until, ok := r.down[set]
+	if ok && !r.now().Before(until) {
+		delete(r.down, set)
+		return false
+	}
+	return ok
+}
+
+// askResolvers asks the network's resolvers to recurse, with checking
+// disabled (CD): the records come with their signatures, and ask's callers
+// check them. why: the nameservers' failure, kept in the error.
+func (r *hnsResolver) askResolvers(ctx context.Context, resolvers []string, qname string, qtype uint16, why error) (*dns.Msg, error) {
+	m := new(dns.Msg)
+	m.SetQuestion(qname, qtype)
+	m.RecursionDesired = true
+	m.CheckingDisabled = true
+	m.SetEdns0(1232, true)
+	var lastErr error
+	for _, server := range resolvers {
+		if ctx.Err() != nil {
+			break
+		}
+		res, err := r.exchange(ctx, m, server)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		// Only Handshake top-level names are asked here: one that's on the
+		// chain but "doesn't exist" means a resolver without Handshake
+		if res.Rcode == dns.RcodeNameError && dns.CountLabel(qname) == 1 {
+			lastErr = fmt.Errorf("%s doesn't resolve Handshake names", server)
 			continue
 		}
 		if res.Rcode != dns.RcodeSuccess && res.Rcode != dns.RcodeNameError {
@@ -543,7 +626,27 @@ func (r *hnsResolver) ask(ctx context.Context, servers []string, qname string, q
 	if lastErr == nil {
 		lastErr = ctx.Err()
 	}
-	return nil, fmt.Errorf("no nameserver answered for %s: %v", strings.TrimSuffix(qname, "."), lastErr)
+	return nil, fmt.Errorf("%w; nor did the network's resolver: %v", why, lastErr)
+}
+
+// resolverAddrs: "ip" or "ip:port" to "ip:port", once each; others dropped
+func resolverAddrs(list []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range list {
+		s = strings.TrimSpace(s)
+		addr := ""
+		if host, port, err := net.SplitHostPort(s); err == nil && net.ParseIP(host) != nil && port != "" {
+			addr = net.JoinHostPort(host, port)
+		} else if ip := net.ParseIP(strings.Trim(s, "[]")); ip != nil {
+			addr = net.JoinHostPort(ip.String(), "53")
+		}
+		if addr != "" && !seen[addr] {
+			seen[addr] = true
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 // referral: is msg a delegation from zone to a child zone that encloses
