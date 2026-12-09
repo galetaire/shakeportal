@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A Handshake site whose nameserver missed one question (a packet lost on
+  Wi-Fi or mobile data) failed to load: the question is now asked again,
+  then over TCP.
+
 ## [0.3.2] - 2026-11-28
 
 ### Added

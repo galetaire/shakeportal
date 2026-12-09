@@ -89,15 +89,42 @@ func newHNSResolver(chain *onChain, isICANN func(string) bool) *hnsResolver {
 	}
 }
 
-// exchangeDNS asks one server over UDP, and again over TCP if truncated
+// exchangeTries: how exchangeDNS asks a server, each try after the one
+// before gets no answer in time. One UDP packet lost on the way (on Wi-Fi or
+// mobile data, often) used to fail the whole lookup, and a name served by a
+// single nameserver had nowhere else to turn; TCP last, which resends lost
+// packets itself and gets through networks that drop UDP.
+var exchangeTries = []struct {
+	net     string
+	timeout time.Duration
+}{
+	{"udp", 1500 * time.Millisecond},
+	{"udp", 2500 * time.Millisecond},
+	{"tcp", 4 * time.Second},
+}
+
+// exchangeDNS asks one server: over UDP, again if no answer comes, then over
+// TCP; and over TCP at once if the answer is truncated. Only a timeout is
+// tried again: a refusal or a broken answer is the server's answer.
 func exchangeDNS(ctx context.Context, m *dns.Msg, server string) (*dns.Msg, error) {
-	udp := &dns.Client{Net: "udp", Timeout: 4 * time.Second}
-	res, _, err := udp.ExchangeContext(ctx, m, server)
-	if err == nil && res.Truncated {
-		tcp := &dns.Client{Net: "tcp", Timeout: 6 * time.Second}
-		res, _, err = tcp.ExchangeContext(ctx, m, server)
+	var err error
+	for _, try := range exchangeTries {
+		c := &dns.Client{Net: try.net, Timeout: try.timeout}
+		var res *dns.Msg
+		res, _, err = c.ExchangeContext(ctx, m, server)
+		if err == nil && res.Truncated && try.net == "udp" {
+			tcp := &dns.Client{Net: "tcp", Timeout: 6 * time.Second}
+			res, _, err = tcp.ExchangeContext(ctx, m, server)
+		}
+		if err == nil {
+			return res, nil
+		}
+		var timeout net.Error
+		if !errors.As(err, &timeout) || !timeout.Timeout() || ctx.Err() != nil {
+			return nil, err
+		}
 	}
-	return res, err
+	return nil, fmt.Errorf("no answer over UDP or TCP: %w", err)
 }
 
 func tldOf(name string) string {
