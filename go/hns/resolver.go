@@ -44,6 +44,11 @@ const (
 	// How long nameservers that didn't answer are passed over for the
 	// network's resolver
 	downFor = 10 * time.Minute
+	// When a nameserver hasn't answered for this long, the zone's next one
+	// is asked too
+	nextServer = time.Second
+	// How long the address of a nameserver is looked for
+	nsWait = 6 * time.Second
 )
 
 type answer struct {
@@ -78,6 +83,7 @@ type hnsResolver struct {
 
 	mu      sync.Mutex
 	down    map[string]time.Time // nameserver sets that didn't answer, until when
+	nsIPs   map[string][]net.IP  // ICANN nameservers' addresses, as last found
 	keys    map[string]keyEntry
 	answers map[rrsetKey]*answer
 	sane    map[string]*saneEntry
@@ -91,11 +97,12 @@ func newHNSResolver(chain *onChain, isICANN func(string) bool) *hnsResolver {
 			return net.DefaultResolver.LookupIP(ctx, "ip", host)
 		},
 		exchange: exchangeDNS,
-		now:      time.Now,
+		now:      wallNow,
 		logf:     func(string, ...any) {},
 		report:   func(string, string, string) {},
 		keys:     map[string]keyEntry{},
 		down:     map[string]time.Time{},
+		nsIPs:    map[string][]net.IP{},
 		answers:  map[rrsetKey]*answer{},
 		sane:     map[string]*saneEntry{},
 	}
@@ -549,22 +556,8 @@ func (r *hnsResolver) ask(ctx context.Context, servers []string, qname string, q
 	m.SetQuestion(qname, qtype)
 	m.RecursionDesired = false
 	m.SetEdns0(1232, true)
-	var lastErr error
-	reached := false // a server answered, even if with an error
-	for _, server := range servers {
-		if ctx.Err() != nil {
-			break
-		}
-		res, err := r.exchange(ctx, m, server)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		reached = true
-		if res.Rcode != dns.RcodeSuccess && res.Rcode != dns.RcodeNameError {
-			lastErr = fmt.Errorf("%s answered %s", server, dns.RcodeToString[res.Rcode])
-			continue
-		}
+	res, reached, lastErr := r.askEach(ctx, servers, m)
+	if res != nil {
 		return res, nil
 	}
 	if lastErr == nil {
@@ -579,6 +572,57 @@ func (r *hnsResolver) ask(ctx context.Context, servers []string, qname string, q
 	r.mu.Unlock()
 	r.logf("resolver: %s doesn't answer; asking the network's resolver (%s) for %d minutes", set, strings.Join(resolvers, ", "), int(downFor.Minutes()))
 	return r.askResolvers(ctx, resolvers, qname, qtype, err)
+}
+
+// askEach asks the servers in turn, the next one as soon as one fails or
+// takes over nextServer, and returns the first usable answer. reached: a
+// server answered, even if with an error.
+func (r *hnsResolver) askEach(ctx context.Context, servers []string, m *dns.Msg) (res *dns.Msg, reached bool, lastErr error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		server string
+		res    *dns.Msg
+		err    error
+	}
+	results := make(chan result, len(servers))
+	asked, running := 0, 0
+	next := func() {
+		if asked < len(servers) {
+			server := servers[asked]
+			asked++
+			running++
+			go func() {
+				res, err := r.exchange(ctx, m.Copy(), server)
+				results <- result{server, res, err}
+			}()
+		}
+	}
+	next()
+	slow := time.NewTicker(nextServer)
+	defer slow.Stop()
+	for running > 0 {
+		select {
+		case a := <-results:
+			running--
+			if a.err != nil {
+				lastErr = a.err
+			} else {
+				reached = true
+				if a.res.Rcode == dns.RcodeSuccess || a.res.Rcode == dns.RcodeNameError {
+					return a.res, true, nil
+				}
+				lastErr = fmt.Errorf("%s answered %s", a.server, dns.RcodeToString[a.res.Rcode])
+			}
+			next()
+			slow.Reset(nextServer)
+		case <-slow.C:
+			next()
+		case <-ctx.Done():
+			return nil, reached, lastErr
+		}
+	}
+	return nil, reached, lastErr
 }
 
 func (r *hnsResolver) isDown(set string) bool {
@@ -689,20 +733,67 @@ func synthIP(name string) net.IP {
 	return net.IP(raw)
 }
 
+// allAddresses looks up several nameservers at once. It fails only when
+// none has an address and a lookup failed: that's not knowing, rather than
+// the name having no nameservers.
+func (r *hnsResolver) allAddresses(ctx context.Context, names []string, depth int) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(ctx, nsWait)
+	defer cancel()
+	found := make([][]net.IP, len(names))
+	errs := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			found[i], errs[i] = r.nsAddresses(ctx, name, depth)
+		}()
+	}
+	wg.Wait()
+	var ips []net.IP
+	var failed error
+	for i := range names {
+		ips = append(ips, found[i]...)
+		if errs[i] != nil && failed == nil {
+			failed = fmt.Errorf("couldn't find the address of its nameserver %s: %w", strings.TrimSuffix(names[i], "."), errs[i])
+		}
+	}
+	if len(ips) == 0 && failed != nil {
+		return nil, failed
+	}
+	return ips, nil
+}
+
 // nsAddresses looks up a nameserver name: ICANN names through the phone's
-// DNS, Handshake names with this resolver
-func (r *hnsResolver) nsAddresses(ctx context.Context, name string, depth int) []net.IP {
+// DNS (or as it last found them), Handshake names with this resolver
+func (r *hnsResolver) nsAddresses(ctx context.Context, name string, depth int) ([]net.IP, error) {
 	if ip := synthIP(name); ip != nil {
-		return []net.IP{ip}
+		return []net.IP{ip}, nil
+	}
+	if strings.HasPrefix(tldOf(name), "_") {
+		return nil, nil // such as 0x…._eth: not in DNS, nor a Handshake name
 	}
 	if r.isICANN(name) {
-		ips, _ := r.icannIP(ctx, strings.TrimSuffix(name, "."))
-		return ips
+		ips, err := r.icannIP(ctx, strings.TrimSuffix(name, "."))
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if err != nil {
+			if last := r.nsIPs[name]; len(last) > 0 {
+				return last, nil
+			}
+			return nil, err
+		}
+		r.nsIPs[name] = ips
+		return ips, nil
 	}
 	var ips []net.IP
+	var failed error
 	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
 		a, err := r.resolve(ctx, name, qtype, depth+1)
 		if err != nil {
+			if !errors.Is(err, errNXDomain) {
+				failed = err
+			}
 			continue
 		}
 		for _, rr := range a.records {
@@ -714,7 +805,10 @@ func (r *hnsResolver) nsAddresses(ctx context.Context, name string, depth int) [
 			}
 		}
 	}
-	return ips
+	if len(ips) > 0 {
+		failed = nil
+	}
+	return ips, failed
 }
 
 // serverList: "ip:53" for each address, IPv4 first (not every network has
@@ -742,10 +836,15 @@ func (r *hnsResolver) chainServers(ctx context.Context, res *hnsResource, depth 
 		glued[g.Name] = true
 	}
 	if len(ips) == 0 {
+		var names []string
 		for _, ns := range res.NS {
 			if !glued[ns] {
-				ips = append(ips, r.nsAddresses(ctx, ns, depth)...)
+				names = append(names, ns)
 			}
+		}
+		var err error
+		if ips, err = r.allAddresses(ctx, names, depth); err != nil {
+			return nil, err
 		}
 	}
 	if len(ips) == 0 {
@@ -775,8 +874,9 @@ func (r *hnsResolver) referralServers(ctx context.Context, msg *dns.Msg, names [
 		}
 	}
 	if len(ips) == 0 {
-		for _, n := range names {
-			ips = append(ips, r.nsAddresses(ctx, n, depth)...)
+		var err error
+		if ips, err = r.allAddresses(ctx, names, depth); err != nil {
+			return nil, err
 		}
 	}
 	if len(ips) == 0 {

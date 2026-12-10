@@ -15,6 +15,13 @@
   phone or the router, made the next name wait on it and fail. A quiet
   connection is now replaced within the lookup's time, and an idle one
   before it's used.
+- One Handshake peer that never answers held every name up for seconds.
+  Several peers are asked at once now, and the first proof that checks out
+  is used.
+- Syncing took 13 to 24 seconds, waiting on peers that don't answer when
+  they have no new blocks. It takes about 2.
+- A name whose nameserver's address couldn't be looked up was reported as
+  having no nameservers.
 
 ## [0.3.2] - 2026-11-28
 

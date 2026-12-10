@@ -42,6 +42,9 @@ type peer struct {
 	conn net.Conn
 	r    *bufio.Reader
 	addr string
+	// The height the peer says it's at (0: it didn't say). Not proven: it
+	// only tells whether to wait for headers from it.
+	height uint32
 }
 
 func dialPeer(ctx context.Context, addr string) (*peer, error) {
@@ -51,6 +54,8 @@ func dialPeer(ctx context.Context, addr string) (*peer, error) {
 		return nil, err
 	}
 	p := &peer{conn: conn, r: bufio.NewReader(conn), addr: addr}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	if err := p.handshake(); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("handshake with %s: %w", addr, err)
@@ -124,6 +129,7 @@ func (p *peer) handshake() error {
 		switch cmd {
 		case msgVersion:
 			gotVersion = true
+			p.height = versionHeight(payload)
 			if err := p.send(msgVerack, nil); err != nil {
 				return err
 			}
@@ -146,6 +152,19 @@ func appendVarint(b []byte, n uint64) []byte {
 		return binary.LittleEndian.AppendUint32(append(b, 0xfe), uint32(n))
 	}
 	return binary.LittleEndian.AppendUint64(append(b, 0xff), n)
+}
+
+// versionHeight: the height in a peer's version message (0 if it isn't there)
+func versionHeight(payload []byte) uint32 {
+	const agentAt = 4 + 8 + 8 + 88 + 8 // version, services, time, address, nonce
+	if len(payload) <= agentAt {
+		return 0
+	}
+	at := agentAt + 1 + int(payload[agentAt])
+	if len(payload) < at+4 {
+		return 0
+	}
+	return binary.LittleEndian.Uint32(payload[at:])
 }
 
 func readVarint(b []byte) (uint64, int, error) {
@@ -173,8 +192,8 @@ func readVarint(b []byte) (uint64, int, error) {
 }
 
 // getHeaders asks for the headers after the first locator hash the peer
-// knows (up to 2000). Pruned or still-syncing hsd nodes never answer, so a
-// silent peer times out.
+// knows (up to 2000). hsd nodes don't answer when there are none, nor when
+// they're pruned or still syncing, so a silent peer times out.
 func (p *peer) getHeaders(locator [][32]byte) ([]*header, error) {
 	payload := appendVarint(nil, uint64(len(locator)))
 	for _, h := range locator {
@@ -211,36 +230,6 @@ func (p *peer) getHeaders(locator [][32]byte) ([]*header, error) {
 				off += headerSize
 			}
 			return out, nil
-		}
-	}
-}
-
-// getProof asks for the Urkel proof of a name key under a tree root (as
-// hnsd does). The proof is checked by the caller against that root.
-// getProof asks for a name's proof, waiting up to 8 seconds, or until ctx's
-// deadline if that comes first
-func (p *peer) getProof(ctx context.Context, root [32]byte, key []byte) (*urkelProof, error) {
-	payload := append(append([]byte{}, root[:]...), key...)
-	if err := p.send(msgGetProof, payload); err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(8 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	for {
-		cmd, payload, err := p.receive(deadline)
-		if err != nil {
-			return nil, err
-		}
-		switch cmd {
-		case msgPing:
-			p.send(msgPong, payload)
-		case msgProof:
-			if len(payload) < 64 || [32]byte(payload[:32]) != root || string(payload[32:64]) != string(key) {
-				continue // an answer to something else
-			}
-			return decodeUrkelProof(&reader{data: payload, pos: 64})
 		}
 	}
 }

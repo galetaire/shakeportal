@@ -53,6 +53,10 @@ type tldRecord struct {
 	// agreed by the proof services)
 	Checked bool
 	fetched time.Time
+	// The encoded proof, to save it (savedproofs.go)
+	proof []byte
+	// Loaded from the last run: its root is yet to be checked
+	saved bool
 }
 
 type onChain struct {
@@ -69,13 +73,28 @@ type onChain struct {
 	// peerProof gets the record from a Handshake peer (peerproof.go),
 	// tried before the proof services (nil: services only)
 	peerProof func(ctx context.Context, tld string) (*provenRecord, error)
+	// tipRoot: the newest tree root of the verified chain (nil: not known).
+	// The tree only changes when a new one is committed, so a record proven
+	// under it is the current one, however long ago it was fetched.
+	tipRoot func() ([32]byte, error)
+	// Where proofs are saved for the next run ("": they aren't)
+	saveFile string
 
-	mu    sync.Mutex
-	cache map[string]*tldRecord
+	mu      sync.Mutex
+	cache   map[string]*tldRecord
+	fetches map[string]*tldFetch
+	saveMu  sync.Mutex
+}
+
+// tldFetch: a record on its way, for every lookup that wants it
+type tldFetch struct {
+	done chan struct{}
+	rec  *tldRecord
+	err  error
 }
 
 func newOnChain(services []string, client *http.Client) *onChain {
-	return &onChain{services: services, client: client, now: time.Now, logf: func(string, ...any) {}, cache: map[string]*tldRecord{}}
+	return &onChain{services: services, client: client, now: wallNow, logf: func(string, ...any) {}, cache: map[string]*tldRecord{}, fetches: map[string]*tldFetch{}}
 }
 
 // one service's answer, already checked against its own root
@@ -83,6 +102,7 @@ type provenRecord struct {
 	service string
 	root    []byte
 	value   []byte // nil: the proof says the name does not exist
+	proof   []byte // as it was encoded
 }
 
 func (o *onChain) fetch(ctx context.Context, service, tld string) (*provenRecord, error) {
@@ -125,27 +145,129 @@ func (o *onChain) fetch(ctx context.Context, service, tld string) (*provenRecord
 			lastErr = err
 			continue
 		}
-		return &provenRecord{service: service, root: p.root, value: value}, nil
+		return &provenRecord{service: service, root: p.root, value: value, proof: p.raw}, nil
 	}
 	return nil, fmt.Errorf("the proof does not verify: %v", lastErr)
 }
 
-// lookup returns the on-chain record of tld, from the cache when fresh
+// keptWait: how long a lookup waits for a new proof while it has a recent
+// one it could use
+const keptWait = 3 * time.Second
+
+// lookup returns the on-chain record of tld: the one kept while it's
+// current, else a new one. When a new one doesn't come, or not soon, one
+// proven up to maxServiceRootAge ago still counts, as a service's would.
 func (o *onChain) lookup(ctx context.Context, tld string) (*tldRecord, error) {
 	tld = strings.ToLower(strings.TrimSuffix(tld, "."))
-	o.mu.Lock()
-	if rec, ok := o.cache[tld]; ok {
-		ttl := recordTTL
-		if !rec.Exists {
-			ttl = negativeTTL
-		}
-		if o.now().Sub(rec.fetched) < ttl {
-			o.mu.Unlock()
-			return rec, nil
-		}
+	kept := o.kept(ctx, tld)
+	if kept != nil && o.current(kept) {
+		return kept, nil
 	}
-	o.mu.Unlock()
+	if kept != nil && !o.usable(kept) {
+		kept = nil
+	}
+	f := o.start(tld)
+	var soon <-chan time.Time
+	if kept != nil {
+		t := time.NewTimer(keptWait)
+		defer t.Stop()
+		soon = t.C
+	}
+	select {
+	case <-f.done:
+		if f.err == nil {
+			return f.rec, nil
+		}
+		if kept != nil {
+			o.logf("%s: %v; using the proof from %s ago", tld, f.err, o.now().Sub(kept.fetched).Round(time.Minute))
+			return kept, nil
+		}
+		return nil, f.err
+	case <-soon:
+		return kept, nil // the new one is kept when it comes
+	case <-ctx.Done():
+		if kept != nil {
+			return kept, nil
+		}
+		return nil, fmt.Errorf("no proof for %s in time", tld)
+	}
+}
 
+// kept: the record in the cache, one from the last run only once its root
+// is checked
+func (o *onChain) kept(ctx context.Context, tld string) *tldRecord {
+	o.mu.Lock()
+	rec := o.cache[tld]
+	o.mu.Unlock()
+	if rec == nil || !rec.saved {
+		return rec
+	}
+	if o.checkRoot == nil {
+		return nil
+	}
+	how, err := o.checkRoot(ctx, rec.Root)
+	if err != nil {
+		return nil
+	}
+	checked := *rec
+	checked.saved, checked.Checked, checked.How = false, true, how+", "+rec.How
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.cache[tld] == rec {
+		o.cache[tld] = &checked
+	}
+	return &checked
+}
+
+// current: rec is what a new lookup would find
+func (o *onChain) current(rec *tldRecord) bool {
+	ttl := recordTTL
+	if !rec.Exists {
+		ttl = negativeTTL
+	}
+	if o.now().Sub(rec.fetched) < ttl {
+		return true
+	}
+	if o.tipRoot == nil || !rec.Checked {
+		return false
+	}
+	root, err := o.tipRoot()
+	return err == nil && bytes.Equal(root[:], rec.Root)
+}
+
+// usable: rec may stand in when no new proof comes
+func (o *onChain) usable(rec *tldRecord) bool {
+	if o.rootAge == nil || !rec.Checked {
+		return false
+	}
+	age, ok := o.rootAge(rec.Root)
+	return ok && age <= maxServiceRootAge
+}
+
+// start gets tld's record, unless that's under way already. It goes on when
+// the lookup that began it gives up, so the next one finds it.
+func (o *onChain) start(tld string) *tldFetch {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if f := o.fetches[tld]; f != nil {
+		return f
+	}
+	f := &tldFetch{done: make(chan struct{})}
+	o.fetches[tld] = f
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+		defer cancel()
+		f.rec, f.err = o.get(ctx, tld)
+		o.mu.Lock()
+		delete(o.fetches, tld)
+		o.mu.Unlock()
+		close(f.done)
+	}()
+	return f
+}
+
+// get gets a new proof of tld's record, from the peers or the services
+func (o *onChain) get(ctx context.Context, tld string) (*tldRecord, error) {
 	if rec := o.fromPeer(ctx, tld); rec != nil {
 		return o.remember(tld, rec), nil
 	}
@@ -179,12 +301,13 @@ func (o *onChain) remember(tld string, rec *tldRecord) *tldRecord {
 	o.mu.Lock()
 	o.cache[tld] = rec
 	o.mu.Unlock()
+	o.save()
 	return rec
 }
 
 // peerProofTimeout: how long peers get, leaving the proof services the rest
 // of the lookup's time
-const peerProofTimeout = 10 * time.Second
+const peerProofTimeout = 8 * time.Second
 
 // fromPeer: the record proven by a Handshake peer for a root of the verified
 // chain, or nil (then the proof services are asked)
@@ -297,7 +420,7 @@ func agree(tld string, services []string, answers []*provenRecord, errs []error)
 
 // recordFrom decodes a proven value into the TLD's record
 func recordFrom(tld string, a *provenRecord, how string) (*tldRecord, error) {
-	rec := &tldRecord{TLD: tld, Root: a.root, How: how}
+	rec := &tldRecord{TLD: tld, Root: a.root, How: how, proof: a.proof}
 	if a.value == nil {
 		return rec, nil // proven not to exist
 	}

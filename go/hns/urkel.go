@@ -282,6 +282,7 @@ func (p *urkelProof) verify(root, key []byte) ([]byte, error) {
 type rootedProof struct {
 	root  []byte
 	proof *urkelProof
+	raw   []byte // the proof as encoded
 }
 
 func decodeUrkelBlob(blob []byte) ([]rootedProof, error) {
@@ -299,11 +300,12 @@ func decodeUrkelBlob(blob []byte) ([]rootedProof, error) {
 		if err != nil {
 			return nil, fmt.Errorf("proof %d: %w", i+1, err)
 		}
+		start := r.pos
 		p, err := decodeUrkelProof(r)
 		if err != nil {
 			return nil, fmt.Errorf("proof %d: %w", i+1, err)
 		}
-		out = append(out, rootedProof{root: root, proof: p})
+		out = append(out, rootedProof{root: root, proof: p, raw: r.data[start:r.pos]})
 	}
 	return out, nil
 }

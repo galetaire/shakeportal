@@ -52,6 +52,10 @@ type Config struct {
 	// only a resolver that resolves Handshake names (such as Dit, or hnsd)
 	// helps. Called for each lookup, so it can follow network changes.
 	Resolvers func() []string
+	// Keep the proofs of the names looked up in DataDir (proofs.json), so
+	// that they resolve right away the next time, with no peer to wait for.
+	// It's a list of top-level names someone with the file can read.
+	SaveProofs bool
 	// Optional: the engine's log, and each decision about a site (Site* statuses)
 	Logf   func(format string, a ...any)
 	Report func(site, status, detail string)
@@ -88,7 +92,12 @@ func New(cfg Config) (*Resolver, error) {
 	chain.checkRoot = headers.checkRoot
 	chain.rootAge = headers.rootAge
 	chain.peerProof = newProofPeers(headers).prove
+	chain.tipRoot = headers.tipRoot
 	chain.logf = logf
+	if cfg.SaveProofs {
+		chain.saveFile = filepath.Join(cfg.DataDir, "proofs.json")
+		chain.load()
+	}
 	r := newHNSResolver(chain, cfg.IsICANN)
 	r.logf = logf
 	r.resolvers = cfg.Resolvers

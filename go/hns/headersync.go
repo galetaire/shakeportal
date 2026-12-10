@@ -14,7 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,10 +29,14 @@ var (
 
 const (
 	syncEvery       = 30 * time.Minute
-	syncRetry       = 2 * time.Minute
-	maxTipAge       = 12 * time.Hour // hsd's maxTipAge
+	syncRetry       = 2 * time.Minute // after a few quicker tries
+	maxTipAge       = 12 * time.Hour  // hsd's maxTipAge
 	maxProofRootAge = 15 * 24 * time.Hour
 	resyncMinGap    = time.Minute
+	// Once one peer has sent headers, how long a second one gets
+	secondPeerWait = 2 * time.Second
+	// How long the DNS seeds' answer is kept
+	seedsFor = 10 * time.Minute
 )
 
 type headerSync struct {
@@ -46,10 +53,15 @@ type headerSync struct {
 	fromSaved   bool // the chain was loaded from the last run's file
 	lastAttempt time.Time
 	syncing     sync.Mutex
+
+	seedsMu sync.Mutex
+	seeds   []string
+	seedsAt time.Time
 }
 
 func newHeaderSync(file string, logf func(string, ...any)) (*headerSync, error) {
-	s := &headerSync{file: file, logf: logf, now: time.Now, dial: dialPeer, peers: seedPeers}
+	s := &headerSync{file: file, logf: logf, now: wallNow, dial: dialPeer}
+	s.peers = func(ctx context.Context) []string { return s.knownPeers(ctx, seedPeers) }
 	first, headers, err := decodeWindow(builtinCheckpoint)
 	if err != nil {
 		return nil, fmt.Errorf("built-in checkpoint: %w", err)
@@ -106,12 +118,17 @@ func (s *headerSync) age(e *chainEntry) time.Duration {
 }
 
 func (s *headerSync) run(ctx context.Context) {
+	failed := 0
 	for {
 		err := s.sync(ctx)
 		wait := syncEvery
 		if err != nil {
 			s.logf("headers: %v", err)
-			wait = syncRetry
+			// Soon at first: a phone's network may only be coming up
+			wait = min(syncRetry, 3*time.Second<<min(failed, 6))
+			failed++
+		} else {
+			failed = 0
 		}
 		select {
 		case <-ctx.Done():
@@ -135,11 +152,12 @@ func (s *headerSync) sync(ctx context.Context) error {
 	if len(addrs) == 0 {
 		return errors.New("no peers: the DNS seeds did not answer")
 	}
+	addrs = append([]string{}, addrs...)
 	rand.Shuffle(len(addrs), func(i, j int) { addrs[i], addrs[j] = addrs[j], addrs[i] })
 
 	// Many nodes never answer getheaders (pruned or still syncing): ask
 	// several at once and keep the first two that do
-	answers, lastErr := s.firstAnswers(ctx, addrs, chain.locator(), 2)
+	answers, lastErr := s.firstAnswers(ctx, addrs, chain.locator(), chain.tip().height, 2)
 	if len(answers) == 0 {
 		return fmt.Errorf("no peer sent headers (%v)", lastErr)
 	}
@@ -180,14 +198,44 @@ func (s *headerSync) sync(ctx context.Context) error {
 	return nil
 }
 
+// knownPeers: the DNS seeds' addresses, kept for a while. When the seeds
+// don't answer, those they gave the last time, saved by the headers.
+func (s *headerSync) knownPeers(ctx context.Context, ask func(context.Context) []string) []string {
+	s.seedsMu.Lock()
+	defer s.seedsMu.Unlock()
+	if len(s.seeds) > 0 && s.now().Sub(s.seedsAt) < seedsFor {
+		return s.seeds
+	}
+	file := filepath.Join(filepath.Dir(s.file), "peers.txt")
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	found := ask(ctx)
+	if len(found) == 0 {
+		if len(s.seeds) == 0 {
+			data, _ := os.ReadFile(file)
+			for _, line := range strings.Fields(string(data)) {
+				if host, _, err := net.SplitHostPort(line); err == nil && net.ParseIP(host) != nil {
+					s.seeds = append(s.seeds, line)
+				}
+			}
+		}
+		return s.seeds
+	}
+	s.seeds, s.seedsAt = found, s.now()
+	os.WriteFile(file, []byte(strings.Join(found, "\n")+"\n"), 0o600)
+	return s.seeds
+}
+
 type peerAnswer struct {
 	peer    *peer
 	headers []*header // its answer to the first getheaders
 }
 
 // firstAnswers connects to up to 8 peers at a time and returns the first
-// want of them that answer getheaders
-func (s *headerSync) firstAnswers(ctx context.Context, addrs []string, locator [][32]byte, want int) ([]*peerAnswer, error) {
+// want of them that answer getheaders; after the first, the others get
+// secondPeerWait. A peer no higher than ours has no headers for us, and
+// wouldn't say so: that's its answer.
+func (s *headerSync) firstAnswers(ctx context.Context, addrs []string, locator [][32]byte, ours uint32, want int) ([]*peerAnswer, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan *peerAnswer)
@@ -205,11 +253,15 @@ func (s *headerSync) firstAnswers(ctx context.Context, addrs []string, locator [
 				p, err := s.dial(ctx, addr)
 				if err == nil {
 					var hs []*header
-					if hs, err = p.getHeaders(locator); err == nil {
+					if p.height == 0 || p.height > ours {
+						hs, err = p.getHeaders(locator)
+					}
+					if err == nil {
 						select {
 						case results <- &peerAnswer{peer: p, headers: hs}:
 							return
 						case <-ctx.Done():
+							err = ctx.Err()
 						}
 					}
 					p.close()
@@ -223,10 +275,14 @@ func (s *headerSync) firstAnswers(ctx context.Context, addrs []string, locator [
 	}()
 	var out []*peerAnswer
 	var lastErr error
+	var enough <-chan time.Time
 	for failed := 0; len(out) < want && failed+len(out) < len(addrs); {
 		select {
 		case a := <-results:
 			out = append(out, a)
+			enough = time.After(secondPeerWait)
+		case <-enough:
+			return out, lastErr
 		case err := <-errs:
 			failed++
 			lastErr = err
@@ -248,7 +304,13 @@ func (s *headerSync) syncFrom(ctx context.Context, a *peerAnswer, chain *headerC
 		// The first answer came for an older locator: if another peer
 		// already gave us those headers, ask again from our tip
 		stale := first && len(headers) > 0 && chain.has(headers[len(headers)-1].hash())
+		if stale && len(headers) < maxHeadersPerMessage {
+			break // and it had no more
+		}
 		if !first || stale {
+			if p.height != 0 && p.height <= chain.tip().height {
+				break // nor has it now, and it wouldn't say so
+			}
 			var err error
 			if headers, err = p.getHeaders(chain.locator()); err != nil {
 				return chain, added, err

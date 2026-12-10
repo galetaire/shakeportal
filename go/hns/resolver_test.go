@@ -244,21 +244,21 @@ func TestAgree(t *testing.T) {
 	other[0] = 1
 	value := []byte{3, 'f', 'o', 'o', 0, 0}
 
-	rec, err := agree("foo", services, []*provenRecord{{services[0], root, value}, {services[1], root, value}}, []error{nil, nil})
+	rec, err := agree("foo", services, []*provenRecord{{services[0], root, value, nil}, {services[1], root, value, nil}}, []error{nil, nil})
 	if err != nil || !rec.Exists || !strings.Contains(rec.How, "agreed by 2") {
 		t.Errorf("agreeing services: %+v %v", rec, err)
 	}
-	if _, err := agree("foo", services, []*provenRecord{{services[0], root, value}, {services[1], other, value}}, []error{nil, nil}); err == nil {
+	if _, err := agree("foo", services, []*provenRecord{{services[0], root, value, nil}, {services[1], other, value, nil}}, []error{nil, nil}); err == nil {
 		t.Error("different roots must be refused")
 	}
-	if _, err := agree("foo", services, []*provenRecord{{services[0], root, value}, {services[1], root, []byte{3, 'f', 'o', 'o', 0, 1}}}, []error{nil, nil}); err == nil {
+	if _, err := agree("foo", services, []*provenRecord{{services[0], root, value, nil}, {services[1], root, []byte{3, 'f', 'o', 'o', 0, 1}, nil}}, []error{nil, nil}); err == nil {
 		t.Error("different records must be refused")
 	}
-	rec, err = agree("foo", services, []*provenRecord{nil, {services[1], root, value}}, []error{errors.New("down"), nil})
+	rec, err = agree("foo", services, []*provenRecord{nil, {services[1], root, value, nil}}, []error{errors.New("down"), nil})
 	if err != nil || !strings.Contains(rec.How, "b.example only") {
 		t.Errorf("one service: %+v %v", rec, err)
 	}
-	rec, err = agree("foo", services, []*provenRecord{{services[0], root, nil}, {services[1], root, nil}}, []error{nil, nil})
+	rec, err = agree("foo", services, []*provenRecord{{services[0], root, nil, nil}, {services[1], root, nil, nil}}, []error{nil, nil})
 	if err != nil || rec.Exists {
 		t.Errorf("a proof of absence: %+v %v", rec, err)
 	}

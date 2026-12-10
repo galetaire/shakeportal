@@ -126,19 +126,19 @@ func TestAcceptUsesTheVerifiedChain(t *testing.T) {
 	value := []byte{3, 'f', 'o', 'o', 0, 0}
 
 	// One service with a known root is enough, even if another lies
-	rec, err := o.accept(ctx, "foo", []*provenRecord{{"https://a.example", fake[:], value}, {"https://b.example", known[:], value}}, []error{nil, nil})
+	rec, err := o.accept(ctx, "foo", []*provenRecord{{"https://a.example", fake[:], value, nil}, {"https://b.example", known[:], value, nil}}, []error{nil, nil})
 	if err != nil || !strings.Contains(rec.How, "checked against") || !strings.Contains(rec.How, "b.example") {
 		t.Errorf("known root: %+v %v", rec, err)
 	}
 	// Agreeing services with a root the chain does not have: refused
-	if _, err := o.accept(ctx, "foo", []*provenRecord{{"https://a.example", fake[:], value}, {"https://b.example", fake[:], value}}, []error{nil, nil}); err == nil {
+	if _, err := o.accept(ctx, "foo", []*provenRecord{{"https://a.example", fake[:], value, nil}, {"https://b.example", fake[:], value, nil}}, []error{nil, nil}); err == nil {
 		t.Error("a root outside the verified chain must be refused, however many services agree")
 	}
 	// Two known roots: the newest wins, whichever service comes first
 	older := s.chain.at(s.chain.tip().height - 200).header.TreeRoot // ~33 hours
 	for _, order := range [][2]int{{0, 1}, {1, 0}} {
 		roots := [2][32]byte{older, known}
-		answers := []*provenRecord{{"https://a.example", roots[order[0]][:], value}, {"https://b.example", roots[order[1]][:], value}}
+		answers := []*provenRecord{{"https://a.example", roots[order[0]][:], value, nil}, {"https://b.example", roots[order[1]][:], value, nil}}
 		rec, err := o.accept(ctx, "foo", answers, []error{nil, nil})
 		if err != nil || string(rec.Root) != string(known[:]) {
 			t.Errorf("order %v: took the older root: %+v %v", order, rec, err)
@@ -147,12 +147,12 @@ func TestAcceptUsesTheVerifiedChain(t *testing.T) {
 	// A copy older than maxServiceRootAge, though in the chain: refused,
 	// and the error says why
 	stale := s.chain.at(s.chain.tip().height - 1100).header.TreeRoot // ~8 days
-	if _, err := o.accept(ctx, "foo", []*provenRecord{{"https://a.example", stale[:], value}, nil}, []error{nil, errors.New("down")}); err == nil || !strings.Contains(err.Error(), "old") {
+	if _, err := o.accept(ctx, "foo", []*provenRecord{{"https://a.example", stale[:], value, nil}, nil}, []error{nil, errors.New("down")}); err == nil || !strings.Contains(err.Error(), "old") {
 		t.Errorf("an 8-day-old copy: %v", err)
 	}
 	// Headers not synced: agreement, labelled as not checked
 	s.syncedAt = time.Time{}
-	rec, err = o.accept(ctx, "foo", []*provenRecord{{"https://a.example", fake[:], value}, {"https://b.example", fake[:], value}}, []error{nil, nil})
+	rec, err = o.accept(ctx, "foo", []*provenRecord{{"https://a.example", fake[:], value, nil}, {"https://b.example", fake[:], value, nil}}, []error{nil, nil})
 	if err != nil || !strings.Contains(rec.How, "NOT checked") {
 		t.Errorf("not synced: %+v %v", rec, err)
 	}
