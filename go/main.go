@@ -221,7 +221,8 @@ func main() {
 		os.Exit(0)
 	}()
 
-	useDNSServers(parseServers(*dnsList))
+	dnsServers := parseServers(*dnsList)
+	useDNSServers(dnsServers)
 
 	direct, err := loadTLDs(*tldFile)
 	if err != nil {
@@ -248,8 +249,19 @@ func main() {
 		DataDir:  *dataDir,
 		Services: serviceList,
 		IsICANN:  isICANN,
-		Logf:     log.Printf,
-		Report:   reporter.report,
+		// Headers saved under 12 hours ago count as synced, so names
+		// resolve as soon as the portal opens; they were verified before
+		// they were saved
+		TrustSaved: true,
+		// The network's resolvers carry a signed zone's records when its
+		// own nameservers can't be reached (a network that lets devices
+		// reach only its resolver, such as Dit at home). The answers are
+		// still proven from the on-chain DS. The app restarts this program
+		// when the network's DNS servers change.
+		Resolvers: func() []string { return dnsServers },
+		// SaveProofs stays off: its file would list the names looked up
+		Logf:   log.Printf,
+		Report: reporter.report,
 	})
 	if err != nil {
 		log.Fatal(err)

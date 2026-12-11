@@ -1,6 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.3] - 2026-12-11
+
+### Added
+
+- Handshake sites load as soon as the portal opens: block headers saved
+  under 12 hours ago are used until the first sync finishes.
+- When a site's own nameservers can't be reached, its records are asked of
+  the network's DNS servers (at home, Dit) and still checked with DNSSEC
+  from the on-chain record.
 
 ### Fixed
 
